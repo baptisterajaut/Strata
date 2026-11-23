@@ -112,6 +112,13 @@ which is why the 16 GB card at 128K stays without the drafter.
   the eight experts at about two thirds of the card's memory bandwidth) and decoding is 1% slower. Loading takes
   about 550 MiB more VRAM while a layer is repacked, and 21 MiB after. Quality is in [Quality](#quality).
 
+- `--verify-tc 1` (off by default) runs the dense products of a `--spec` check and of the drafter (up to 8 vectors,
+  matrices of more than 256 rows) on tensor cores: fp16 weights and inputs, fp32 accumulation, the numbers of the
+  prompt path's products. Without it, those products follow plain decoding's order. CUDA cards of compute capability
+  8.0 or later. RTX 3090, `--marlin 1`, `--kv i8r`, a check at every step, three runs each: 30.1-30.4 ms per check
+  without, 26.9-27.1 with. With the expert routing fixed, the 8-token prompt lane is at mean KL 3.0e-7 against the
+  fp32 token path, against 8.7e-8 without the flag (1.5e-6 and 1.0e-7 with `--marlin 1`), top-1 100%.
+
 **Conversations and pictures**
 
 - `--conversation-cache-mib N` (0, off, by default) keeps conversations in pinned RAM so that a request never reads
