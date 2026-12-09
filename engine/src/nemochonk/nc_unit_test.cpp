@@ -1539,6 +1539,61 @@ static bool test_router_topk_nonfinite_logits() {
     return ok;
 }
 
+static bool test_conv_pool() {
+    struct MockCheckpoint {
+        int pos = 0;
+        int mtp_pos = 0;
+        std::vector<int> tokens;
+        std::vector<int> mtp_tokens;
+    };
+    using Pool = NcConvPool<MockCheckpoint>;
+    auto entry = [](std::vector<int> toks, std::vector<int> cp_pos, size_t bytes) {
+        Pool::Entry e;
+        e.kv_tokens = toks;
+        for (int p : cp_pos) e.checkpoints.push_back({p, 0, std::vector<int>(toks.begin(), toks.begin() + p), {}});
+        e.bytes = bytes;
+        return e;
+    };
+    bool ok = true;
+    Pool pool;
+    pool.budget = 100;
+    int sup = -1, ev = -1;
+
+    // 1) Conversation A [1..6] with checkpoints at 4 and 6; B [9, 8, 7] at 3. A prompt continuing A finds A's deepest.
+    ok &= pool.put(entry({1, 2, 3, 4, 5, 6}, {4, 6}, 40), &sup, &ev) && sup == 0 && ev == 0;
+    ok &= pool.put(entry({9, 8, 7}, {3}, 30), &sup, &ev) && sup == 0 && ev == 0;
+    const int qA[8] = {1, 2, 3, 4, 5, 6, 10, 11};
+    int cp = -1, pos = 0;
+    ok &= pool.best(qA, 7, &cp, &pos) == 0 && pos == 6;
+    // max_match below 6 (a prompt one token past the checkpoint): falls back to the checkpoint at 4.
+    ok &= pool.best(qA, 5, &cp, &pos) == 0 && pos == 4;
+    // The re-rendered next turn drops the generated tail: only the [/INST] checkpoint (4) matches.
+    const int qA2[6] = {1, 2, 3, 4, 50, 51};
+    ok &= pool.best(qA2, 5, &cp, &pos) == 0 && pos == 4;
+    const int qB[4] = {9, 8, 7, 1};
+    ok &= pool.best(qB, 3, &cp, &pos) == 1 && pos == 3;
+    const int qX[3] = {5, 5, 5};
+    ok &= pool.best(qX, 2, &cp, &pos) == -1 && pos == 0;
+
+    // 2) A's next turn [1, 2, 3, 4, 50, 51, 52] (checkpoints 4 and 7) supersedes A, keeps B.
+    ok &= pool.put(entry({1, 2, 3, 4, 50, 51, 52}, {4, 7}, 45), &sup, &ev) && sup == 1 && ev == 0;
+    ok &= pool.entries.size() == 2 && pool.total == 75;
+
+    // 3) Over the budget: the least recently used (B, unless touched) is evicted first.
+    pool.touch(0);   // B is entries[0] now (A was erased): B becomes the most recent
+    ok &= pool.put(entry({70, 71, 72}, {3}, 40), &sup, &ev) && sup == 0 && ev == 1;
+    ok &= pool.entries.size() == 2 && pool.entries[0].kv_tokens[0] == 9 && pool.total == 70 && pool.evictions == 1;
+
+    // 4) An entry larger than the whole budget is refused and changes nothing.
+    ok &= !pool.put(entry({3, 3, 3}, {3}, 101), &sup, &ev) && pool.entries.size() == 2 && pool.total == 70;
+
+    // 5) An unrelated conversation sharing a short prefix with no checkpoint on it supersedes nothing.
+    ok &= pool.put(entry({9, 8, 60, 61}, {4}, 10), &sup, &ev) && sup == 0;
+
+    std::printf("[%s] NcConvPool: best match, superseded turns, LRU eviction, budget refusal\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 static bool test_prefix_kv_invalidation() {
     struct MockCheckpoint {
         int pos = 0;
@@ -3995,6 +4050,7 @@ int main() {
     ok &= test_mxfp4_w1_grouped_non_mult16();
     ok &= test_router_topk_nonfinite_logits();
     ok &= test_prefix_kv_invalidation();
+    ok &= test_conv_pool();
     ok &= test_elastic_vmm();
     ok &= test_eprof_peer_interleave_placement();
     ok &= test_gpu_sampling();

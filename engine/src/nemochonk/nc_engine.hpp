@@ -50,6 +50,8 @@ struct NcEngineOpts {
     std::string mmproj_path;            // --mmproj PATH: optional GGUF Pixtral vision projector
     std::string dump_taps_dir;          // optional directory to dump FP32 layer taps for parity checks
     bool quiet = false;
+    int64_t conv_cache_mib = 0;         // --conversation-cache-mib N: host-RAM pool of parked conversations (0 = off)
+    int conv_cache_min_tokens = 1024;   // --conversation-cache-min-tokens N: park only a state at least this deep
 };
 
 struct NcStats {
@@ -235,6 +237,100 @@ struct NcPrefixKvTracker {
     }
 };
 
+// --conversation-cache-mib: conversations parked in host RAM so a chat survives the requests of another one (Claude
+// Code's title and auto-mode classifier calls clobber the single physical KV between two turns of the main chat).
+// An entry is the KV rows [0, n) of every DSA cache (bytes laid out by the engine) plus the prefix checkpoints that
+// were valid on them, so the GDP state can be put back at each checkpoint position. Pure bookkeeping: no CUDA here.
+template <typename Checkpoint>
+struct NcConvPool {
+    struct Entry {
+        std::vector<int> kv_tokens;          // trunk tokens of the parked KV rows [0, kv_tokens.size())
+        std::vector<int> mtp_kv_tokens;      // MTP KV tags of its rows (empty without MTP)
+        std::vector<Checkpoint> checkpoints; // each valid against kv_tokens / mtp_kv_tokens
+        std::unique_ptr<uint8_t[]> kv;       // the KV rows themselves
+        size_t kv_bytes = 0;
+        size_t bytes = 0;                    // kv_bytes + the checkpoints' GDP snapshots: what the budget counts
+        uint64_t stamp = 0;                  // LRU clock of the last park or restore
+    };
+    std::vector<Entry> entries;
+    size_t budget = 0;
+    size_t total = 0;
+    uint64_t clock = 0;
+    uint64_t evictions = 0;
+
+    static bool cp_matches(const Checkpoint& c, const int* ids, int n) {
+        if (c.pos <= 0 || (int)c.tokens.size() < c.pos || c.pos > n) return false;
+        return std::equal(c.tokens.begin(), c.tokens.begin() + c.pos, ids);
+    }
+
+    static int deepest(const Entry& e) {
+        int d = 0;
+        for (const auto& c : e.checkpoints) d = std::max(d, c.pos);
+        return d;
+    }
+
+    // The entry holding the deepest checkpoint that is a prefix of ids[0..max_match); -1 if none.
+    int best(const int* ids, int max_match, int* out_cp, int* out_pos) const {
+        int bi = -1, bc = -1, bp = 0;
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const auto& cps = entries[i].checkpoints;
+            for (size_t c = 0; c < cps.size(); ++c) {
+                if (cps[c].pos <= bp || !cp_matches(cps[c], ids, max_match)) continue;
+                bi = (int)i; bc = (int)c; bp = cps[c].pos;
+            }
+        }
+        if (out_cp) *out_cp = bc;
+        if (out_pos) *out_pos = bp;
+        return bi;
+    }
+
+    // `old` is superseded by `e` when one of its checkpoints is a prefix of e's tokens and e holds a deeper one: the
+    // conversation moved on from that checkpoint (its next turn, or a retry from that turn).
+    static bool supersedes(const Entry& e, const Entry& old) {
+        const int d = deepest(e);
+        for (const auto& c : old.checkpoints) {
+            if (c.pos < d && cp_matches(c, e.kv_tokens.data(), (int)e.kv_tokens.size())) return true;
+        }
+        return false;
+    }
+
+    void erase_at(size_t i) {
+        total -= entries[i].bytes;
+        entries.erase(entries.begin() + (std::ptrdiff_t)i);
+    }
+
+    // Park `e`: drop what it supersedes, then the least recently used entries until it fits. False (and nothing
+    // changed) when e alone is over the budget.
+    bool put(Entry&& e, int* superseded, int* evicted) {
+        int s = 0, v = 0;
+        if (e.bytes > budget) {
+            if (superseded) *superseded = 0;
+            if (evicted) *evicted = 0;
+            return false;
+        }
+        for (size_t i = entries.size(); i-- > 0;) {
+            if (supersedes(e, entries[i])) { erase_at(i); ++s; }
+        }
+        while (!entries.empty() && total + e.bytes > budget) {
+            size_t lru = 0;
+            for (size_t i = 1; i < entries.size(); ++i) {
+                if (entries[i].stamp < entries[lru].stamp) lru = i;
+            }
+            erase_at(lru);
+            ++v;
+        }
+        evictions += (uint64_t)v;
+        e.stamp = ++clock;
+        total += e.bytes;
+        entries.push_back(std::move(e));
+        if (superseded) *superseded = s;
+        if (evicted) *evicted = v;
+        return true;
+    }
+
+    void touch(int i) { entries[(size_t)i].stamp = ++clock; }
+};
+
 // Host <-> GPU link of one CUDA device: a pinned 64 MiB H2D copy (median of 3) and a 4 KiB D2H round trip (median
 // of 21, host clock, what a per-layer routing read pays). Used by --peer-auto (nc_main.cpp). Leaves `dev` current.
 struct NcHostLink {
@@ -347,6 +443,9 @@ private:
                             std::vector<float>* out_last_logits,
                             int* out_greedy_id,
                             std::string& err);
+    // --conversation-cache-mib (reuse_prefix): park the live chain before a prompt clobbers it, put a parked one back.
+    void conv_park(int live_match);
+    bool conv_restore(const int* token_ids, int max_match, int live_match, std::string& err);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
