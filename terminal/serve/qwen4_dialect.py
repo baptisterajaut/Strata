@@ -27,6 +27,9 @@ SAMPLING_NON_THINKING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p":
 EFFORT = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None,
           "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
 
+#: opt-in (config "qwen4_high_as_xhigh"): a thinking request at `high`, or with no level, is rendered at `xhigh`; off and low are untouched
+HIGH_AS_XHIGH = False
+
 
 def is_qwen4_template(source: str) -> bool:
     """True for the Qwen4 template: the effort header and the Qwen3-coder tool-call form together."""
@@ -63,6 +66,8 @@ def template_kwargs(kwargs: dict) -> dict:
         out.pop("reasoning_effort", None)
     elif out.get("enable_thinking") is True and out.get("reasoning_effort") == "off":
         out.pop("reasoning_effort")
+    if HIGH_AS_XHIGH and out.get("enable_thinking") is not False and out.get("reasoning_effort") in (None, "high"):
+        out["reasoning_effort"] = "xhigh"
     return out
 
 

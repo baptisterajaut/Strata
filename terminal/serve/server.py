@@ -10487,6 +10487,13 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if not isinstance(amp, bool):
         raise SystemExit(f"[strata] config \"auto_mode_prefix\" must be true or false, not {amp!r}")
     svc.auto_mode_prefix = amp
+    hax = cfg.get("qwen4_high_as_xhigh", False)         # opt-in: see qwen4_dialect.HIGH_AS_XHIGH
+    if not isinstance(hax, bool):
+        raise SystemExit(f"[strata] config \"qwen4_high_as_xhigh\" must be true or false, not {hax!r}")
+    if hax:
+        from serve import qwen4_dialect
+        qwen4_dialect.HIGH_AS_XHIGH = True
+        print("[strata] Qwen4: high thinking effort is rendered as xhigh (qwen4_high_as_xhigh)", flush=True)
     rs = cfg.get("repeat_stop_tokens", REPEAT_STOP_TOKENS)   # #606: opt-out with 0
     if isinstance(rs, bool) or not isinstance(rs, int) or rs < 0:
         raise SystemExit(f"[strata] config \"repeat_stop_tokens\" must be a whole number >= 0 (0 = off), not {rs!r}")
