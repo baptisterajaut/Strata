@@ -526,7 +526,6 @@ struct GpuCtx {
     // STRATA_NC_KCOPY: device views of the mapped router-out and group-packet buffers; the small copies run on the SMs.
     uint8_t*        dm_router_d2h = nullptr;
     GpuGroupPacket* dm_group_pkt = nullptr;
-    GpuTaskPacket*  dm_task_pkt = nullptr;   // STRATA_NC_KCOPY=2: decode task packet too
     GpuTaskPacket*  d_task_pkt = nullptr;
     GpuTaskPacket*  h_task_pkt = nullptr;
     int             task_pkt_cur = 0;
@@ -3612,9 +3611,6 @@ struct NcEngine::Impl {
             plan.n_peer_tasks = pcnt;
             if (gcnt > 0) {
                 if (hp) {
-                    if (g.dm_task_pkt)   // STRATA_NC_KCOPY=2
-                        nc_copy_bytes_sm(g.d_task_pkt + pkt_slot, g.dm_task_pkt + pkt_slot, sizeof(GpuTaskPacket), g.stream);
-                    else
                     cudaMemcpyAsync(g.d_task_pkt + pkt_slot, hp, sizeof(GpuTaskPacket),
                                     cudaMemcpyHostToDevice, g.stream);
                 } else {
@@ -5136,12 +5132,6 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         } else
         NC_CUDA_CHECK(cudaMallocHost(&g.h_router_d2h, sd2h_cap));
         if (!(g.d_task_pkt = g.dev_alloc<GpuTaskPacket>(GpuCtx::TASK_PKT_RING, err))) return false;
-        static const int kcopy_lvl = std::getenv("STRATA_NC_KCOPY") ? std::atoi(std::getenv("STRATA_NC_KCOPY")) : 0;
-        if (kcopy_lvl >= 2) {
-            std::fprintf(stderr, "[nc] STRATA_NC_KCOPY=2: decode task packet H2D copied by a kernel too\n");
-            NC_CUDA_CHECK(cudaHostAlloc((void**)&g.h_task_pkt, (size_t)GpuCtx::TASK_PKT_RING * sizeof(GpuTaskPacket), cudaHostAllocMapped));
-            NC_CUDA_CHECK(cudaHostGetDevicePointer((void**)&g.dm_task_pkt, (void*)g.h_task_pkt, 0));
-        } else
         NC_CUDA_CHECK(cudaMallocHost(&g.h_task_pkt, (size_t)GpuCtx::TASK_PKT_RING * sizeof(GpuTaskPacket)));
         if (!(g.d_group_pkt = g.dev_alloc<GpuGroupPacket>(GpuCtx::GROUP_PKT_RING, err))) return false;
         if (kcopy) {
