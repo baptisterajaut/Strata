@@ -1042,6 +1042,10 @@ int main(int argc, char** argv) {
                         generated += (int)step_toks.size();
                         next_id = step_toks.back();
                     } else {
+                        // NC_BENCH_TF=1 (with NC_BENCH_PROMPT_FILE): feed the file's next tokens instead of the greedy
+                        // output, so a long tg keeps a real-text expert trajectory instead of a repetition loop.
+                        static const bool bench_tf = std::getenv("NC_BENCH_TF") && std::atoi(std::getenv("NC_BENCH_TF")) > 0;
+                        if (bench_tf && !unit.empty()) next_id = unit[(size_t)(pp_n + generated) % unit.size()];
                         if (!eng.forward_tokens(&next_id, 1, false, nullptr, &next_id, err)) {
                             std::fprintf(stderr, "BENCH ERROR (tg): %s\n", err.c_str());
                             return 1;
