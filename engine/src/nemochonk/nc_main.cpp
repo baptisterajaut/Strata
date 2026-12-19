@@ -1047,6 +1047,24 @@ int main(int argc, char** argv) {
                             return 1;
                         }
                         generated++;
+                        // NC_PROF_HIT=N: hit rate, promotions and speed of each window of N decode tokens, plus the
+                        // first 16 token ids, to tell a run's regime apart from its trajectory.
+                        static const int hit_every = std::getenv("NC_PROF_HIT") ? std::atoi(std::getenv("NC_PROF_HIT")) : 0;
+                        if (hit_every > 0) {
+                            static uint64_t l0 = 0, h0 = 0, p0 = 0;
+                            static auto w0 = std::chrono::steady_clock::now();
+                            if (generated == 1) { l0 = h0 = p0 = 0; w0 = tg0; }
+                            if (generated <= 16) std::fprintf(stderr, "[hit] tok %d id %d\n", generated, next_id);
+                            if (generated % hit_every == 0) {
+                                const auto& ws = eng.stats();
+                                const uint64_t l = ws.total_expert_lookups, h = ws.vram_expert_hits + ws.peer_expert_hits, pr = ws.lru_promotions;
+                                const auto wn = std::chrono::steady_clock::now();
+                                std::fprintf(stderr, "[hit] %5d  hit %5.1f%%  promo %6llu  %.2f tok/s  id %d\n", generated,
+                                             l > l0 ? 100.0 * (double)(h - h0) / (double)(l - l0) : 0.0, (unsigned long long)(pr - p0),
+                                             (double)hit_every / std::chrono::duration<double>(wn - w0).count(), next_id);
+                                l0 = l; h0 = h; p0 = pr; w0 = wn;
+                            }
+                        }
                     }
                 }
                 auto tg1 = std::chrono::steady_clock::now();
